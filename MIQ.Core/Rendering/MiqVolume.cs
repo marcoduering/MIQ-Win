@@ -315,28 +315,33 @@ public sealed class MiqVolume(MiqImage image, MiqOrientation orientation = MiqOr
     // sampled, then the window is widened to include the constant, so a sparse
     // mask on a zero background maps to [0, label]. Returns null when nothing
     // (else) finite is present. Two passes: count, then an evenly strided sample.
+    // Both walk storage order (ForEachStoragePlane), as MIQCore does; for a
+    // row-major file that is the x-fastest order of the old Voxel loops.
     private IntensityWindow.Bounds? VolumeWindow(
         MiqRenderingOptions options, int timepoint, float? constant)
     {
-        bool Keep(float v) => MiqCompat.IsFinite(v) && (constant is not { } c || v != c);
+        var excluding = constant.HasValue;
+        var c = constant.GetValueOrDefault();
 
         long count = 0;
-        for (var z = 0; z < Depth; z++)
-            for (var y = 0; y < Height; y++)
-                for (var x = 0; x < Width; x++)
-                    if (Keep(Voxel(x, y, z, timepoint))) count++;
+        ForEachStoragePlane(timepoint, (values, _) =>
+        {
+            foreach (var v in values)
+                if (MiqCompat.IsFinite(v) && (!excluding || v != c)) count++;
+            return true;
+        });
         if (count == 0) return null;
 
         var stride = (count + MaxVolumeWindowSamples - 1) / MaxVolumeWindowSamples;
         var samples = new List<float>((int)Math.Min(count, MaxVolumeWindowSamples));
         long seen = 0;
-        for (var z = 0; z < Depth; z++)
-            for (var y = 0; y < Height; y++)
-                for (var x = 0; x < Width; x++)
-                {
-                    var v = Voxel(x, y, z, timepoint);
-                    if (Keep(v) && seen++ % stride == 0) samples.Add(v);
-                }
+        ForEachStoragePlane(timepoint, (values, _) =>
+        {
+            foreach (var v in values)
+                if (MiqCompat.IsFinite(v) && (!excluding || v != c) && seen++ % stride == 0)
+                    samples.Add(v);
+            return true;
+        });
 
         if (IntensityWindow.GetBounds(samples, options.LowerPercentile, options.UpperPercentile)
             is not { } b)
@@ -415,34 +420,31 @@ public sealed class MiqVolume(MiqImage image, MiqOrientation orientation = MiqOr
     // loads). Null on the first fractional value or once more than MaxLabels
     // distinct values are seen, mirroring CollectLabels. Only reached when the
     // center slices are all background, so a real label volume is sparse here.
-    // Eligibility guarantees identity scaling, so raw values are the labels.
+    // Eligibility guarantees identity scaling, so the values are the labels.
     private HashSet<int>? CollectVolume0Labels()
     {
         var labels = new HashSet<int>();
-        bool Add(float v)
+        // Runs of one value (background, a label's interior) dominate a label map,
+        // so the set insert is skipped while the value repeats (as MIQCore does).
+        // The resulting set is identical.
+        var last = 0;
+        var hasLast = false;
+        var completed = ForEachStoragePlane(0, (values, _) =>
         {
-            if (!MiqCompat.IsFinite(v)) return true;
-            var label = MiqCompat.RoundToInt(v);
-            if (Math.Abs(v - label) > 1e-3f) return false;          // fractional → intensity
-            return !(labels.Add(label) && labels.Count > SegmentationLut.MaxLabels);
-        }
-
-        if (!Volume0IsContiguous)
-        {
-            // Volumes interleaved with space: per-voxel walk.
-            for (var z = 0; z < Depth; z++)
-                for (var y = 0; y < Height; y++)
-                    for (var x = 0; x < Width; x++)
-                        if (!Add(Voxel(x, y, z, 0))) return null;
-        }
-        else
-        {
-            // Volume 0 is the first W·H·D payload elements (order is irrelevant here).
-            var bpv = H.Datatype.BytesPerVoxel();
-            var elems = (int)Math.Min((long)Width * Height * Depth, (long)_image.PayloadCount / bpv);
-            for (var i = 0; i < elems; i++)
-                if (!Add(RawVoxelValue(i * bpv))) return null;
-        }
+            foreach (var v in values)
+            {
+                if (!MiqCompat.IsFinite(v)) continue;
+                var label = MiqCompat.RoundToInt(v);
+                if (Math.Abs(v - label) > 1e-3f) return false;      // fractional → intensity
+                if (hasLast && label == last) continue;
+                last = label;
+                hasLast = true;
+                if (labels.Add(label) && labels.Count > SegmentationLut.MaxLabels)
+                    return false;                                  // too many → intensity
+            }
+            return true;
+        });
+        if (!completed) return null;
 
         labels.Remove(0);
         return labels;
@@ -673,21 +675,129 @@ public sealed class MiqVolume(MiqImage image, MiqOrientation orientation = MiqOr
     /// layout with the volume axis faster than a spatial one fails the check, as
     /// it must, since its first N elements mix timepoints. Internal so tests can
     /// pin which path a layout takes. Port of MIQCore's volumeZeroIsContiguous.
-    internal bool Volume0IsContiguous
+    internal bool Volume0IsContiguous => DenseStorageAxisSizes() is not null;
+
+    /// The spatial axis sizes in storage order, fastest first, when the layout is
+    /// dense (see <see cref="Volume0IsContiguous"/>); null otherwise. Every
+    /// timepoint of a dense layout is one contiguous run of W·H·D elements starting
+    /// at VoxelElementIndex(0, 0, 0, t). Port of MIQCore's denseStorageAxisSizes.
+    private int[]? DenseStorageAxisSizes()
     {
-        get
+        if (_image.ElementStrides is not { } s) return [Width, Height, Depth];
+        if (s.Length < 3 || _image.BaseElementIndex != 0) return null;
+        // Ties (a size-1 axis shares its stride with the next) sort by size so
+        // the size-1 axis comes first and the check still holds. A mis-ordered
+        // tie would only cost the fast path, never correctness.
+        var axes = new[] { (stride: s[0], size: Width), (stride: s[1], size: Height), (stride: s[2], size: Depth) };
+        Array.Sort(axes, (a, b) => a.stride != b.stride ? a.stride.CompareTo(b.stride) : a.size.CompareTo(b.size));
+        var dense = axes[0].stride == 1
+            && axes[1].stride == axes[0].size
+            && axes[2].stride == (long)axes[0].size * axes[1].size;
+        return dense ? [axes[0].size, axes[1].size, axes[2].size] : null;
+    }
+
+    /// Walks one timepoint in storage order, one storage plane at a time, handing
+    /// <paramref name="body"/> that plane's values and the length of its storage
+    /// rows (consecutive elements within a row are spatial neighbours). Stops as
+    /// soon as body returns false and reports whether the walk completed. Port of
+    /// MIQCore's forEachStoragePlane.
+    ///
+    /// Each value equals <see cref="Voxel"/> for that element bit for bit
+    /// (same reads, same scaling), so callers that only aggregate values are
+    /// unchanged by the switch from x-fastest Voxel loops. Elements past the
+    /// payload (a volume-0-only load) read 0f, as Voxel does; MIQCore skips them
+    /// instead, which differs only by zeros. A dense layout is decoded straight
+    /// off the payload with the datatype switch hoisted; anything else (volumes
+    /// interleaved with space, RGB, out-of-range t) walks x-rows through Voxel.
+    internal bool ForEachStoragePlane(int timepoint, Func<float[], int, bool> body)
+    {
+        if (Width <= 0 || Height <= 0 || Depth <= 0) return true;
+
+        var sizes = DenseStorageAxisSizes();
+        var dt = H.Datatype;
+        if (sizes is null || timepoint < 0 || timepoint >= Volumes
+            || dt is MiqDatatype.Rgb24 or MiqDatatype.Rgba32)
         {
-            if (_image.ElementStrides is not { } s) return true;
-            if (s.Length < 3 || _image.BaseElementIndex != 0) return false;
-            // Ties (a size-1 axis shares its stride with the next) sort by size so
-            // the size-1 axis comes first and the check still holds. A mis-ordered
-            // tie would only cost the fast path, never correctness.
-            var axes = new[] { (stride: s[0], size: Width), (stride: s[1], size: Height), (stride: s[2], size: Depth) };
-            Array.Sort(axes, (a, b) => a.stride != b.stride ? a.stride.CompareTo(b.stride) : a.size.CompareTo(b.size));
-            return axes[0].stride == 1
-                && axes[1].stride == axes[0].size
-                && axes[2].stride == (long)axes[0].size * axes[1].size;
+            var xy = new float[Width * Height];
+            for (var z = 0; z < Depth; z++)
+            {
+                for (var y = 0; y < Height; y++)
+                    for (var x = 0; x < Width; x++)
+                        xy[y * Width + x] = Voxel(x, y, z, timepoint);
+                if (!body(xy, Width)) return false;
+            }
+            return true;
         }
+
+        var bpv = dt.BytesPerVoxel();
+        var available = (long)_image.PayloadCount / bpv;
+        var planeLength = sizes[0] * sizes[1]; // ValidateSlicePlaneExtent keeps this in int
+        // In long: a 4-D file past 2 G elements would wrap VoxelElementIndex's int.
+        var baseElem = _image.ElementStrides is { } s
+            ? _image.BaseElementIndex + (s.Length > 3 ? (long)timepoint * s[3] : 0)
+            : (long)timepoint * Width * Height * Depth;
+
+        var plane = new float[planeLength];
+        for (var p = 0; p < sizes[2]; p++)
+        {
+            var start = baseElem + (long)p * planeLength;
+            var count = (int)Math.Max(0, Math.Min(planeLength, available - start));
+            if (count > 0) DecodeRun(_image.PayloadOffset + (int)(start * bpv), count, plane);
+            if (count < planeLength) Array.Clear(plane, count, planeLength - count);
+            if (!body(plane, sizes[0])) return false;
+        }
+        return true;
+    }
+
+    // Decodes `count` consecutive scalar elements starting at absolute byte offset
+    // `o` into dst[0..count), exactly as RawVoxelValue then Voxel's scaling would.
+    private void DecodeRun(int o, int count, float[] dst)
+    {
+        var s = _image.Storage;
+        var le = H.LittleEndian;
+        switch (H.Datatype)
+        {
+            case MiqDatatype.Uint8:
+                for (var i = 0; i < count; i++) dst[i] = s[o + i];
+                break;
+            case MiqDatatype.Int8:
+                for (var i = 0; i < count; i++) dst[i] = (sbyte)s[o + i];
+                break;
+            case MiqDatatype.Int16:
+                for (var i = 0; i < count; i++) dst[i] = (short)MiqBinaryReader.Uint16(s, o + i * 2, le);
+                break;
+            case MiqDatatype.Uint16:
+                for (var i = 0; i < count; i++) dst[i] = MiqBinaryReader.Uint16(s, o + i * 2, le);
+                break;
+            case MiqDatatype.Int32:
+                for (var i = 0; i < count; i++) dst[i] = (int)MiqBinaryReader.Uint32(s, o + i * 4, le);
+                break;
+            case MiqDatatype.Uint32:
+                for (var i = 0; i < count; i++) dst[i] = MiqBinaryReader.Uint32(s, o + i * 4, le);
+                break;
+            case MiqDatatype.Float32:
+                for (var i = 0; i < count; i++)
+                    dst[i] = MiqCompat.Int32BitsToSingle((int)MiqBinaryReader.Uint32(s, o + i * 4, le));
+                break;
+            case MiqDatatype.Float64:
+                for (var i = 0; i < count; i++)
+                    dst[i] = (float)MiqCompat.Int64BitsToDouble((long)MiqBinaryReader.Uint64(s, o + i * 8, le));
+                break;
+            case MiqDatatype.Int64: // via double, as RawVoxelValue
+                for (var i = 0; i < count; i++) dst[i] = (float)(double)MiqBinaryReader.Int64(s, o + i * 8, le);
+                break;
+            case MiqDatatype.Uint64:
+                for (var i = 0; i < count; i++) dst[i] = (float)(double)MiqBinaryReader.Uint64(s, o + i * 8, le);
+                break;
+            default: // RGB is routed to the Voxel walk; unreachable
+                Array.Clear(dst, 0, count);
+                break;
+        }
+
+        var slope = H.SclSlope;
+        var intercept = H.SclInter;
+        if (slope != 0)
+            for (var i = 0; i < count; i++) dst[i] = dst[i] * slope + intercept;
     }
 
     // Layout-agnostic fallback for layouts that interleave volumes with space.
