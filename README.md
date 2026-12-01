@@ -54,7 +54,7 @@ Most formats are supported uncompressed and gzip-compressed. The plugin determin
 
 Repeat the Install procedure with the new plugin version. Your settings are preserved across updates.
 
-Version numbers follow MIQ for macOS: MIQ-Win 1.8 has the same core as MIQ 1.8 (hence the jump from 1.3 to 1.8). The last digit counts platform-specific fixes and can differ between the two.
+Starting with 1.8.0, version numbers are aligned with [MIQ](https://github.com/marcoduering/MIQ) for macOS: the first two numbers mark the same feature release on both platforms. The last number counts platform-specific fixes and can differ.
 
 ### Uninstall
 
