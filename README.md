@@ -1,3 +1,4 @@
+<!-- markdownlint-disable MD033 MD041 -- the logo, centered screenshot and <ins> need inline HTML on GitHub -->
 <img src="docs/icon-180.png" alt="MIQ-Win icon" width="60" height="60">
 
 # MIQ-Win: Medical Image QuickLook for Windows
@@ -5,7 +6,7 @@
 MIQ-Win is a lightweight plugin for the [**Windows QuickLook**](https://github.com/QL-Win/QuickLook) implementation. It previews medical volume images in research formats. Press **Space** on a supported file in Explorer (or any QuickLook-enabled host) to instantly get an **interactive orthogonal slice view** (coronal, sagittal, axial) alongside a metadata panel:
 
 <div align="center">
-  <img src="docs/MIQ-Win_screenshot.webp" width="70%">
+  <img src="docs/MIQ-Win_screenshot.webp" alt="MIQ-Win preview: coronal, sagittal and axial slices with a metadata panel" width="70%">
 </div>
 
 MIQ-Win is the Windows counterpart to [**MIQ**](https://github.com/marcoduering/MIQ), the macOS Quick Look extension, and reimplements the core functionality in C#.
@@ -63,7 +64,7 @@ This does **not** remove your settings, which live in QuickLook's data folder. T
 
 ## Usage
 
-MIQ-Win is a lightweight convenience tool for quickly inspecting medical image files directly from Explorer. It prioritizes speed and ease of use over advanced visualization, and is not meant to replace dedicated medical image viewers. 
+MIQ-Win is a lightweight convenience tool for quickly inspecting medical image files directly from Explorer. It prioritizes speed and ease of use over advanced visualization, and is not meant to replace dedicated medical image viewers.
 
 Press **Space** on any supported file to get an instant preview. Navigate between files with the arrow keys, as with any other QuickLook plugin.
 

@@ -81,6 +81,9 @@ public sealed class OrientationFrame
             if (x * x + y * y + z * z == 0f) return null;
             axes[col] = Anatomy(x, y, z);
         }
+        // FIXME(harden): double obliques (two tilts ≳ 40°) share a dominant world
+        // axis and get no frame; fall back to a greedy largest-|cosine| assignment.
+        // See marcoduering/MIQ-Win#6 (macOS: marcoduering/MIQ#13).
         if (axes.Select(a => a.Axis).Distinct().Count() != 3) return null;
         return new OrientationFrame(axes);
     }
