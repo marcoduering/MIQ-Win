@@ -31,6 +31,9 @@ internal sealed class MiqPreviewControl : Grid
         };
 
         Children.Add(_message);
+        // Clicking or dragging in the preview must not take arrow keys from the
+        // file manager (next/previous file).
+        NoActivateClicks.Attach(this);
     }
 
     internal void ShowContent(FrameworkElement content)

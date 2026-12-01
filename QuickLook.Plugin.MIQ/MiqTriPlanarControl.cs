@@ -384,7 +384,7 @@ internal sealed class MiqTriPlanarControl : FrameworkElement
     {
         // Alt + wheel → change volume (mirrors macOS option-scroll). On a not-yet-
         // loaded multi-volume file, the gesture instead triggers the lazy load.
-        if (_vol.Volumes > 1 && (Keyboard.Modifiers & ModifierKeys.Alt) != 0)
+        if (_vol.Volumes > 1 && IsAltDown())
         {
             if (_isExpanded) StepVolume(e.Delta > 0 ? 1 : -1);
             else if (CanExpandOnDemand) RequestExpansion();
@@ -406,9 +406,18 @@ internal sealed class MiqTriPlanarControl : FrameworkElement
         e.Handled = true;
     }
 
+    // Physical Alt state. Keyboard.Modifiers reads this thread's key state, which
+    // misses Alt while the file manager stays foreground (see NoActivateClicks).
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+    private const int VK_MENU = 0x12;
+    private static bool IsAltDown() => (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+
+    // No Focus() in the mouse handlers: the control takes no keyboard input, and
+    // taking keyboard focus could activate QuickLook's window and steal the file
+    // manager's arrow keys.
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
-        Focus();
         var pt = e.GetPosition(this);
 
         // Scrubber hit-test. The track is drawn for both Expanded and Loadable, so
@@ -435,7 +444,6 @@ internal sealed class MiqTriPlanarControl : FrameworkElement
 
     protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
     {
-        Focus();
         if (_hasWindow) BeginWindowLevel(e.GetPosition(this));
         e.Handled = true;
     }

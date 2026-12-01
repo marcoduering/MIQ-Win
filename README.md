@@ -54,6 +54,8 @@ Most formats are supported uncompressed and gzip-compressed. The plugin determin
 
 Repeat the Install procedure with the new plugin version. Your settings are preserved across updates.
 
+Version numbers follow MIQ for macOS: MIQ-Win 1.8 has the same core as MIQ 1.8 (hence the jump from 1.3 to 1.8). The last digit counts platform-specific fixes and can differ between the two.
+
 ### Uninstall
 
 1. **Quit QuickLook** (tray icon → *Quit*) — the plugin DLL is locked while it runs.
@@ -75,8 +77,7 @@ The preview is interactive:
 - **Right-click + drag** to adjust the intensity window/level (brightness/contrast).
 - **Alt + scroll** to step through volumes of a 4-D series.
 
-> [!NOTE]
-> Advancing between files with the arrow keys requires Explorer to keep keyboard focus. Interacting with the preview by click takes that focus away. Use only the scroll wheel to keep the keyboard focus on Explorer. If the arrow keys stop switching files, click back in the Explorer file list.
+Clicking or dragging in the preview leaves keyboard focus with your file manager, so the arrow keys keep switching files. Clicking QuickLook's title bar still focuses QuickLook, as usual.
 
 ### Customization
 
