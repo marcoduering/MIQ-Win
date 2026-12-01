@@ -451,7 +451,7 @@ public static class MifParser
         var result = new float[parts.Length];
         for (var i = 0; i < parts.Length; i++)
         {
-            if (!TryParseFloat(parts[i], out result[i]))
+            if (!MiqCompat.TryParseFloat(parts[i], out result[i]))
                 throw new MiqException($"MIF: invalid float '{parts[i].Trim()}'.");
         }
         return result;
@@ -465,16 +465,9 @@ public static class MifParser
         var result = new float[parts.Length];
         for (var i = 0; i < parts.Length; i++)
         {
-            if (!TryParseFloat(parts[i], out result[i])) return null;
+            if (!MiqCompat.TryParseFloat(parts[i], out result[i])) return null;
         }
         return result;
-    }
-
-    private static bool TryParseFloat(string token, out float value)
-    {
-        var t = token.Trim();
-        if (t.Equals("nan", StringComparison.OrdinalIgnoreCase)) { value = float.NaN; return true; }
-        return float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
     }
 
     private static LayoutComponent[] ParseLayout(string s)

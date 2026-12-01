@@ -10,13 +10,12 @@ namespace MIQ.Parsing;
 /// </summary>
 public static class MiqParser
 {
-    private const long MaxFileBytes = 4L * 1024 * 1024 * 1024;
-
     /// Largest byte[] the CLR will allocate (Array.MaxLength for a 1-byte element).
     /// Data this large can't be held as a single Storage buffer, so an oversized
     /// 4-D file is loaded volume-0-only with <see cref="MiqImage.ExpansionBlocked"/>.
     /// Non-const + internal so it can be lowered to exercise the path on small files.
-    internal static long MaxArrayBytes = 0x7FFFFFC7;
+    internal static long MaxArrayBytes = ClrMaxArrayBytes;
+    private const long ClrMaxArrayBytes = 0x7FFFFFC7;
 
     /// Above this size, an uncompressed multi-volume NIfTI is loaded volume-0-first
     /// (then expanded in the background) so the preview appears without waiting for
@@ -401,15 +400,23 @@ public static class MiqParser
             throw MiqException.InvalidDimensions();
     }
 
+    /// A whole file must fit one byte[]. Only uncompressed multi-volume NIfTI (and
+    /// split pairs) have a volume-0-only path for larger files, so other formats
+    /// point there; a .nii that reaches here is one whose volume 0 can't fit either.
+    internal static MiqException FileTooLarge(MiqFileKind kind) => new(kind == MiqFileKind.Nii
+        ? "This file is larger than 2 GB and too large to preview."
+        : "Files over 2 GB can't be previewed in this format. "
+          + "Saved as uncompressed NIfTI (.nii), a multi-volume image shows its first volume.");
+
     private static byte[] LoadAndDecompress(string filePath, MiqFileKind kind, CancellationToken ct)
     {
         if (!kind.IsCompressed())
         {
             var fileLen = new FileInfo(filePath).Length;
-            if (fileLen > MaxFileBytes)
-                throw new MiqException("File exceeds the 4 GB preview limit.");
-            if (fileLen > MaxArrayBytes)
-                return File.ReadAllBytes(filePath); // >2 GB: surfaces the BCL limit message
+            // A split pair's header is text or 348 B; its data file is size-checked
+            // by DetachedData, so only the real CLR cap applies (not the test seam).
+            if (fileLen > (IsSplit(kind) ? ClrMaxArrayBytes : MaxArrayBytes))
+                throw FileTooLarge(kind);
             return ReadAllBytes(filePath, (int)fileLen, ct);
         }
 

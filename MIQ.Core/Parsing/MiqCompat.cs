@@ -19,6 +19,29 @@ internal static class MiqCompat
 
     public static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
+    /// Invariant-culture float parse for header text. .NET Framework matches
+    /// "NaN"/"Infinity" case-sensitively, .NET 8 does not, and teem/pynrrd/MRtrix
+    /// write lower-case "nan" — so the special values are matched explicitly and
+    /// both targets agree.
+    public static bool TryParseFloat(string token, out float value)
+    {
+        var t = token.Trim();
+        var unsigned = t.StartsWith("+", System.StringComparison.Ordinal)
+            || t.StartsWith("-", System.StringComparison.Ordinal) ? t.Substring(1) : t;
+        if (unsigned.Equals("nan", System.StringComparison.OrdinalIgnoreCase))
+        {
+            value = float.NaN;
+            return true;
+        }
+        if (unsigned.Equals("infinity", System.StringComparison.OrdinalIgnoreCase))
+        {
+            value = t[0] == '-' ? float.NegativeInfinity : float.PositiveInfinity;
+            return true;
+        }
+        return float.TryParse(t, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out value);
+    }
+
     public static unsafe float Int32BitsToSingle(int value) => *(float*)&value;
 
     public static unsafe double Int64BitsToDouble(long value) => *(double*)&value;

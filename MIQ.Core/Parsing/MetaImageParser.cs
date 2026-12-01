@@ -400,7 +400,7 @@ public static class MetaImageParser
         if (parts.Length == 0) return null;
         var result = new float[parts.Length];
         for (var i = 0; i < parts.Length; i++)
-            if (!float.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out result[i]))
+            if (!MiqCompat.TryParseFloat(parts[i], out result[i]))
                 return null;
         return result;
     }
