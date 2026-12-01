@@ -278,6 +278,53 @@ public class SegmentationDetectionTests
         Assert.Equal(window.Value.High, vol.SharedWindow(Off)!.Value.High); // per-volume path agrees
     }
 
+    // ── Off-center foreground must pass the same gate as the center slices ──
+    // Region x, y, z < 20 misses all three center slices (index 24 of 48). Before,
+    // the volume-0 path checked only integrality and the label cap, so an integer
+    // intensity image with an empty center was coloured (MIQCore rejected it).
+
+    static bool InLowCorner(int x, int y, int z) => x < 20 && y < 20 && z < 20;
+
+    [Fact]
+    public void OffCenterNoisyIntensity_Auto_IsNotColoured()
+    {
+        // Ratio ≈ 1: rejected by the early exit.
+        var vol = MakeVolume(48, 48, 48, (x, y, z) =>
+            InLowCorner(x, y, z) ? 1 + (x * 7 + y * 13 + z * 29) % 20 : 0);
+        Assert.Null(vol.CenterInteractiveState(Auto).Lut);
+        Assert.Null(vol.BuildSegmentationLut(Auto)); // expansion path agrees
+    }
+
+    [Fact]
+    public void OffCenterIntensity_BetweenAcceptAndEarlyExit_IsNotColoured()
+    {
+        // Value changes every 2nd voxel along x: 9 of 19 pairs per row differ
+        // (≈ 0.47), below the 0.60 early exit, above the 0.30 accept limit.
+        var vol = MakeVolume(48, 48, 48, (x, y, z) =>
+            InLowCorner(x, y, z) ? 1 + (x / 2 + y * 3 + z * 5) % 20 : 0);
+        Assert.Null(vol.CenterInteractiveState(Auto).Lut);
+    }
+
+    [Fact]
+    public void OffCenterBlockLabels_Auto_StillColoured()
+    {
+        var vol = MakeVolume(48, 48, 48, (x, y, z) =>
+            InLowCorner(x, y, z) ? 1 + (x / 5 + 4 * (y / 5) + 16 * (z / 5)) % 9 : 0);
+        var lut = vol.CenterInteractiveState(Auto).Lut;
+        Assert.NotNull(lut);
+        Assert.False(lut!.IsMonochromeWhite);
+    }
+
+    [Fact]
+    public void OffCenterNoise_TooFewPairs_Abstains()
+    {
+        // One 10×10 noisy patch: 90 foreground pairs, below the 256-pair floor, so
+        // the gate abstains (as on the center slices) and the labels are kept.
+        var vol = MakeVolume(48, 48, 48, (x, y, z) =>
+            x < 10 && y < 10 && z == 3 ? 1 + (x * 7 + y * 13) % 20 : 0);
+        Assert.NotNull(vol.CenterInteractiveState(Auto).Lut);
+    }
+
     [Fact]
     public void AllZeroVolume_StaysDegenerate()
     {

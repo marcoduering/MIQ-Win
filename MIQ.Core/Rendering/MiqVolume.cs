@@ -382,8 +382,10 @@ public sealed class MiqVolume(MiqImage image, MiqOrientation orientation = MiqOr
     /// every sampled value integral, at most <see cref="SegmentationLut.MaxLabels"/>
     /// distinct values (a resource guard, not a discriminator), AND piecewise-constant
     /// (<see cref="IsPiecewiseConstant"/> — the real gate, since integrality is
-    /// vacuous for integer data). Samples the three center slices; only a
-    /// single-label sample triggers a full-volume-0 confirm (<see cref="ScanVolume0"/>).
+    /// vacuous for integer data). Samples the three center slices. An
+    /// all-background sample reruns every rule over volume 0
+    /// (<see cref="ScanVolume0Labels"/>); a single-label sample triggers a
+    /// full-volume-0 confirm (<see cref="ScanVolume0"/>).
     public SegmentationLut? BuildSegmentationLut(MiqRenderingOptions options)
     {
         if (!SegmentationEligible(options)) return null;
@@ -405,10 +407,10 @@ public sealed class MiqVolume(MiqImage image, MiqOrientation orientation = MiqOr
         if (CollectLabels(prepared) is not { } labels) return null;
 
         // Center slices are pure background (a lesion or single-ROI mask often
-        // misses all three): no evidence either way, so collect from all of
-        // volume 0 instead of falling back to a window of zeros.
+        // misses all three): no evidence either way, so run the same label scan
+        // over all of volume 0 instead of falling back to a window of zeros.
         if (labels.Count == 0)
-            return CollectVolume0Labels() is { Count: > 0 } all
+            return ScanVolume0Labels() is { Count: > 0 } all
                 ? FinishSegmentationLut(all, options, volume0Scanned: true)
                 : null;
 
@@ -416,12 +418,18 @@ public sealed class MiqVolume(MiqImage image, MiqOrientation orientation = MiqOr
         return FinishSegmentationLut(labels, options);
     }
 
-    // Distinct foreground labels over ALL of volume 0 (present even on partial
-    // loads). Null on the first fractional value or once more than MaxLabels
-    // distinct values are seen, mirroring CollectLabels. Only reached when the
-    // center slices are all background, so a real label volume is sparse here.
-    // Eligibility guarantees identity scaling, so the values are the labels.
-    private HashSet<int>? CollectVolume0Labels()
+    // The center-slice label scan, run over ALL of volume 0 (present even on
+    // partial loads) in storage order: every rule carries over, so an integer
+    // intensity image whose center slices happen to be empty is still rejected.
+    //   • integrality and the MaxLabels cap, as CollectLabels;
+    //   • piecewise constancy along storage rows, as IsPiecewiseConstant: pairs
+    //     only where both voxels are foreground, never across rows or a
+    //     non-finite gap, reject-only early exit, abstain below MinSamplePairs.
+    // Returns the foreground labels (background removed), or null when rejected.
+    // Only reached when the center slices are all background. Eligibility
+    // guarantees identity scaling, so the values are the labels. Port of
+    // MIQCore's scanVolumeZero.
+    private HashSet<int>? ScanVolume0Labels()
     {
         var labels = new HashSet<int>();
         // Runs of one value (background, a label's interior) dominate a label map,
@@ -429,22 +437,39 @@ public sealed class MiqVolume(MiqImage image, MiqOrientation orientation = MiqOr
         // The resulting set is identical.
         var last = 0;
         var hasLast = false;
-        var completed = ForEachStoragePlane(0, (values, _) =>
+        long total = 0, diff = 0;
+        var completed = ForEachStoragePlane(0, (values, rowLength) =>
         {
-            foreach (var v in values)
+            for (var rowStart = 0; rowStart < values.Length; rowStart += rowLength)
             {
-                if (!MiqCompat.IsFinite(v)) continue;
-                var label = MiqCompat.RoundToInt(v);
-                if (Math.Abs(v - label) > 1e-3f) return false;      // fractional → intensity
-                if (hasLast && label == last) continue;
-                last = label;
-                hasLast = true;
-                if (labels.Add(label) && labels.Count > SegmentationLut.MaxLabels)
-                    return false;                                  // too many → intensity
+                var prev = 0; // 0 = no foreground predecessor (row start, background, gap)
+                for (var i = rowStart; i < rowStart + rowLength; i++)
+                {
+                    var v = values[i];
+                    if (!MiqCompat.IsFinite(v)) { prev = 0; continue; }
+                    var label = MiqCompat.RoundToInt(v);
+                    if (Math.Abs(v - label) > 1e-3f) return false;  // fractional → intensity
+                    if (!hasLast || label != last)
+                    {
+                        last = label;
+                        hasLast = true;
+                        if (labels.Add(label) && labels.Count > SegmentationLut.MaxLabels)
+                            return false;                          // too many → intensity
+                    }
+                    if (label != 0 && prev != 0)
+                    {
+                        total++;
+                        if (label != prev) diff++;
+                        if (total >= RejectMinPairs && (double)diff / total > RejectRatio)
+                            return false;                          // decisively intensity
+                    }
+                    prev = label;
+                }
             }
             return true;
         });
         if (!completed) return null;
+        if (total >= MinSamplePairs && (double)diff / total > AcceptMaxRatio) return null;
 
         labels.Remove(0);
         return labels;
@@ -498,13 +523,13 @@ public sealed class MiqVolume(MiqImage image, MiqOrientation orientation = MiqOr
     // label-map transient is 0.201). Accepting must see all three planes: the
     // FreeSurfer test and random palette depend on the COMPLETE label set
     // (wmparc has only 14 of its 136 labels after 2000 pairs).
+    private const long RejectMinPairs = 1024;
+    private const double RejectRatio = 0.60;
+    private const long MinSamplePairs = 256;
+    private const double AcceptMaxRatio = 0.30;
+
     private static bool? IsPiecewiseConstant(PreparedSlice[] prepared)
     {
-        const long RejectMinPairs = 1024;
-        const double RejectRatio = 0.60;
-        const long MinSamplePairs = 256;
-        const double AcceptMaxRatio = 0.30;
-
         long total = 0, diff = 0;
         foreach (var p in prepared)
         {
